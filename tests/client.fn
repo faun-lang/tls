@@ -1,0 +1,49 @@
+# What a server sends for each name and path, one to a line. The arguments are the
+# server's port, the certificate to trust, and the names and paths by turns.
+
+package {uses: {tls: "../src/tls"}}
+
+import faun {Ip}
+import faun.host {Host, TcpStream}
+import tls {ServerName, Trust, TlsReadError, TlsSession, with_tls!}
+
+main!(host) -> (
+  args = host.args!().drop(1).map(|arg| Str.from_utf8(arg).ok_or("?"))
+  args is [port_text, root, *asked] else return host.exit!(2)
+  port = U16.from_str(port_text).ok_or(0)
+  trust = Trust.from_pem(root).ok_or(Trust.none)
+  pairs = asked.step_by(2).zip(asked.drop(1).step_by(2))
+  pairs.each!(|(name, path)| (
+    said = fetch!(host, port, trust, name, path) is (
+      Ok(bytes) then (
+        sum = bytes.fold(0, |total, byte| total + byte.to_nat())
+        "${bytes.size()} ${sum}"
+      )
+      Error(error) then "${error}"
+    )
+    host.println!(said)
+  ))
+  host.exit!(0)
+)
+
+fetch! : (Host, U16, Trust, Str, Str) => Result(List(U8), _)
+fetch!(host, port, trust, text, path) -> (
+  name = ServerName.from_str(text)?
+  within = Duration.of_seconds(30)
+  settings = {name, trust, protocols: []}
+  host.monotonic_clock.within!(within, |_| (
+    stream = host.connections.open!({ip: Ip.loopback, port}, within)?
+    fetched = with_tls!(host, stream, settings, |tls| (
+      tls.write!(stream, "GET ${path} HTTP/1.0\r\n\r\n".to_utf8())?
+      read_all!(tls, stream, [])
+    ))
+    _ = stream.close!()
+    fetched?
+  ))
+)
+
+read_all! : (TlsSession, TcpStream, List(U8)) => Result(List(U8), TlsReadError)
+read_all!(tls, stream, before) -> tls.read_some!(stream, 65536)? is (
+  Data(bytes) then read_all!(tls, stream, before.concat(bytes))
+  End then Ok(before)
+)

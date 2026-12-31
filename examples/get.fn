@@ -1,0 +1,61 @@
+# Print what an HTTPS server returns for a path, headers and all.
+#
+#     faun run get.fn -- example.org 104.20.26.136 /
+#
+# The host does not look up names, so the address comes from elsewhere. HTTP/1.0 has the
+# server end the connection after the response, so there is no length to read.
+
+package {uses: {tls: "../src/tls"}}
+
+import faun {Ip}
+import faun.host {Host, TcpStream}
+import tls {ServerName, mozilla_trust, with_tls!, TlsSession, TlsReadError}
+
+Page = {name: Str, ip: Ip, path: Str}
+
+main!(host) -> asked(host.args!()) is (
+  Ok(page) then get!(host, page) is (
+    Ok(response) then (
+      _ = host.stdout.write!(response)
+      host.exit!(0)
+    )
+    Error(error) then (
+      host.eprintln!("${page.name}: ${error}")
+      host.exit!(1)
+    )
+  )
+  Error(_) then (
+    host.eprintln!("usage: get NAME ADDRESS PATH")
+    host.exit!(2)
+  )
+)
+
+asked : List(List(U8)) -> Result(Page, _)
+asked(args) -> (
+  args.drop(1).try_map(Str.from_utf8)? is [name, address, path]
+    else return Error(Malformed)
+  Ok({name, ip: Ip.from_str(address)?, path})
+)
+
+get! : (Host, Page) => Result(List(U8), _)
+get!(host, {name: text, ip, path}) -> (
+  name = ServerName.from_str(text)?
+  within = Duration.of_seconds(30)
+  settings = {name, trust: mozilla_trust, protocols: ["http/1.1"]}
+  request = "GET ${path} HTTP/1.0\r\nHost: ${text}\r\n\r\n".to_utf8()
+  host.monotonic_clock.within!(within, |_| (
+    stream = host.connections.open!({ip, port: 443}, within)?
+    fetched = with_tls!(host, stream, settings, |tls| (
+      tls.write!(stream, request)?
+      read_all!(tls, stream, [])
+    ))
+    _ = stream.close!()
+    fetched?
+  ))
+)
+
+read_all! : (TlsSession, TcpStream, List(U8)) => Result(List(U8), TlsReadError)
+read_all!(tls, stream, before) -> tls.read_some!(stream, 65536)? is (
+  Data(bytes) then read_all!(tls, stream, before.concat(bytes))
+  End then Ok(before)
+)
