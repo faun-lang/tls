@@ -242,11 +242,10 @@ opened(connection, number, contents) ->
 read_content : (ClientConnection, Content, List(U8)) ->
   Result((ClientConnection, List(Event)), Failure)
 read_content(connection, ChangeCipher, _) -> Ok((connection, []))
-read_content(connection, Handshake, bytes) ->
-  if bytes.is_empty() then Error(UnexpectedMessage)
-  else read_messages(
-    ClientConnection({partial: connection.partial.concat(bytes), *connection}), []
-  )
+read_content(_, Handshake, []) -> Error(UnexpectedMessage)
+read_content(connection, Handshake, bytes) -> read_messages(
+  ClientConnection({partial: connection.partial.concat(bytes), *connection}), []
+)
 # No other record may come inside a message.
 read_content(ClientConnection({partial: [_, *_], *}), _, _) -> Error(UnexpectedMessage)
 read_content(connection, Alert, bytes) -> (
